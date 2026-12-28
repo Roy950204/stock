@@ -44,7 +44,10 @@ def panel():
     talk = []
     try:
         day, close, x = night()
-        talk.append(f"台指期夜盤(歸屬 {day})收 {close:,.0f},{size(x)[0]} {x:+.2f}%,代表收盤後市場對台股的最新看法。")
+        last = str(sp.history("^TWII").Close.dropna().index[-1].date())
+        note = ("是今天日盤之後的新訊號。" if day > last else
+                "屬於舊資料,日盤已反映,不計入評分;新一盤要等清晨收盤後更新。")
+        talk.append(f"台指期夜盤(歸屬 {day})收 {close:,.0f},{size(x)[0]} {x:+.2f}%,{note}")
     except Exception as err:
         print(f"夜盤取得失敗: {err}")
         talk.append("本次取不到台指期夜盤資料。")
