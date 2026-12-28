@@ -11,9 +11,12 @@ import feedparser
 import pandas as pd
 import requests
 
+import market
 import stock_pro as sp
 
-WEIGHT = {"技術指標": .20, "法人籌碼": .30, "融資": .05, "台指期外資": .10, "國際": .15, "個股新聞": .15, "國際新聞": .05}
+LAMBDA = 1.2
+DIR = {"上漲": 1, "盤整": 0, "下跌": -1}
+WEIGHT = {"台股夜盤": .15, "技術指標": .20, "法人籌碼": .30, "融資": .05, "台指期外資": .10, "國際": .15, "個股新聞": .15, "國際新聞": .05}
 GOOD = "創高|新高|大漲|漲停|看好|調升|上修|成長|利多|大單|接單|買超|回溫"
 BAD = "重挫|大跌|跌停|看淡|調降|下修|衰退|利空|賣超|裁罰|資安|虧損|管制|砍單"
 
@@ -86,7 +89,37 @@ def stock_news(r):
     return (pos - neg) / max(pos + neg, 5), f"{len(items)} 則,偏多 {pos}、偏空 {neg}", heads
 
 
-def adjust(r, model):
+def calibrate(log):
+    """依已對答案的紀錄自動修正各因子權重與調整強度。回傳 (權重, 強度, 說明)。"""
+    done = [v for v in log.values() if "actual" in v and v.get("factors")]
+    weights, notes = dict(WEIGHT), []
+    for name in WEIGHT:
+        pairs = [(v["factors"][name], v["actual"][-1]) for v in done if name in v["factors"]]
+        pairs = [(a, b) for a, b in pairs if abs(a) > .15 and b != 0]
+        n = len(pairs)
+        acc = sum((a > 0) == (b > 0) for a, b in pairs) / n if n else 0
+        if n >= 30:  # 樣本越少,修正越保守
+            weights[name] *= min(2, max(.25, 1 + 4 * (acc - .5) * n / (n + 60)))
+        notes.append((name, n, acc, weights[name]))
+    strength = LAMBDA
+    if len(done) >= 60 and len({v["day"] for v in done}) >= 10:
+        def loss(lam):
+            total = 0
+            for v in done:
+                t = score(v["factors"], weights)
+                p = {k: q * math.exp(lam * t * DIR[k]) for k, q in v["analog_probs"].items()}
+                real = "上漲" if v["actual"][-1] > v["band"] else "下跌" if v["actual"][-1] < -v["band"] else "盤整"
+                total -= math.log(max(p.get(real, 0) / sum(p.values()), .02))
+            return total
+        strength = min((0, .4, .8, 1.2, 1.8), key=loss)
+    return weights, strength, notes
+
+
+def score(factors, weights):
+    return sum(weights[k] * v for k, v in factors.items()) / (sum(weights[k] for k in factors) or 1)
+
+
+def adjust(r, model, log):
     """回傳證據清單,並就地調整 model 的情境機率。"""
     rows, scores, heads = [], {}, []
     for name, func in (("技術指標", technical), ("法人籌碼", chips), ("融資", margin),
@@ -107,11 +140,21 @@ def adjust(r, model):
         if key in r["factors"]:
             scores[name] = r["factors"][key]
             rows.append((name, "美股與 VIX" if key == "國際" else "外電標題多空", r["factors"][key]))
-    total = sum(WEIGHT[k] * v for k, v in scores.items()) / (sum(WEIGHT[k] for k in scores) or 1)
+    try:
+        day, _, chg = market.night()
+        if day > r["date"]:  # 只有比股價資料新的夜盤才計分
+            scores["台股夜盤"] = sp.clip(chg / 1.5)
+            rows.append(("台股夜盤", f"台指期 {chg:+.2f}%", scores["台股夜盤"]))
+    except Exception as err:
+        print(f"夜盤取得失敗: {err}")
+    weights, strength, _ = calibrate(log)
+    total = score(scores, weights)
+    model["factors"] = scores
+    model["analog_probs"] = {s["name"]: s["prob"] for s in model["scenes"]}
 
     model["analog"] = max(model["scenes"], key=lambda s: s["prob"])["name"]
     for s in model["scenes"]:
-        s["prob"] *= math.exp(1.2 * total * {"上漲": 1, "盤整": 0, "下跌": -1}[s["name"]])
+        s["prob"] *= math.exp(strength * total * DIR[s["name"]])
     norm = sum(s["prob"] for s in model["scenes"])
     for s in model["scenes"]:
         s["prob"] /= norm

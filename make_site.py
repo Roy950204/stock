@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import current
 import forecast
+import market
 import stock_pro as sp
 import tracker
 
@@ -49,7 +50,7 @@ def outlook(r):
         m = forecast.predict(r["code"], r["atr_pct"] * CAPTURE)
     except Exception as err:
         return f"<p class='sub'>無法推估逐時走勢: {html.escape(str(err))}</p>"
-    total, rows_now, news_heads = current.adjust(r, m)
+    total, rows_now, news_heads = current.adjust(r, m, LOG)
     tracker.record(LOG, r["code"], r["name"], r["date"], m)
     p = r["price"]
     every = [p * (1 + x) for sc in m["scenes"] for x in sc["path"]] + [p]
@@ -139,7 +140,7 @@ def main():
     body = [f"<h1>短線趨勢</h1><div class='sub'>更新 {now:%m/%d %H:%M}</div>",
             f"<div class='card'><table>{overview}</table></div>",
             "<div class='sub'>逐時走勢取自歷史相似日;機率已依當前法人、籌碼、新聞與指標調整。</div>",
-            "<h2>固定追蹤</h2>", *map(card, fixed),
+            market.panel(), "<h2>固定追蹤</h2>", *map(card, fixed),
             "<h2>掃描候選</h2>", *(map(card, picks) if picks else ["<p>今天沒有達標的股票</p>"])]
     news = fixed[0]["notes"].get("新聞")
     if isinstance(news, list):
@@ -152,7 +153,7 @@ def main():
     head, rest = body[0], "".join(body[1:])
     body = [head, "<div class='tabs'><input type='radio' name='t' id='t1' checked><label for='t1'>今日分析</label>"
             "<input type='radio' name='t' id='t2'><label for='t2'>準度檢討</label>",
-            f"<div class='panel' id='p1'>{rest}</div><div class='panel' id='p2'>{tracker.panel(LOG)}</div></div>"]
+            f"<div class='panel' id='p1'>{rest}</div><div class='panel' id='p2'>{tracker.panel(LOG)}{tracker.weights_table(LOG)}</div></div>"]
     os.makedirs("site", exist_ok=True)
     tracker.save(LOG)
     with open("site/index.html", "w", encoding="utf-8") as fh:

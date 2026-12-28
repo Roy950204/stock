@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+import current
 import forecast
 
 TW = timezone(timedelta(hours=8))
@@ -37,7 +38,8 @@ def record(log, code, name, basis, model):
     ret = pd.Series([v[0][-1] for v in forecast.hourly(code).values()])
     best = max(model["scenes"], key=lambda s: s["prob"])
     log[f"{code}|{basis}"] = {
-        "analog": model.get("analog"), "code": code, "name": name, "basis": basis, "best": best["name"], "prob": best["prob"],
+        "analog": model.get("analog"), "factors": model.get("factors"),
+        "analog_probs": model.get("analog_probs"), "code": code, "name": name, "basis": basis, "best": best["name"], "prob": best["prob"],
         "path": [float(x) for x in best["path"]], "band": max(float(ret.std()) * .35, .003)}
 
 
@@ -122,6 +124,15 @@ def panel(log):
         f"<div class='card'><b>各時段誤差</b><table>{hours}</table></div>"
         f"<div class='card'><b>最近紀錄</b><table><tr><th>日期</th><th>股票</th><th>預測</th><th>實際</th><th></th></tr>"
         f"{rows}</table></div>")
+
+
+def weights_table(log):
+    weights, strength, notes = current.calibrate(log)
+    rows = "".join(f"<tr><td>{k}</td><td>{f'{acc:.0%}' if n else '—'}</td><td>{n}</td><td>{w:.2f}</td></tr>"
+                   for k, n, acc, w in notes)
+    return (f"<div class='card'><b>自動校正中的權重</b><table><tr><th>因子</th><th>方向命中</th><th>筆數</th><th>權重</th></tr>"
+            f"{rows}</table><p class='sub'>單一因子滿 30 筆才調權重;調整強度目前 {strength},"
+            f"滿 60 筆且跨 10 天後自動選擇(0 代表不採用當前條件)。</p></div>")
 
 
 def save(log):
