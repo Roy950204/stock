@@ -37,7 +37,7 @@ def record(log, code, name, basis, model):
     ret = pd.Series([v[0][-1] for v in forecast.hourly(code).values()])
     best = max(model["scenes"], key=lambda s: s["prob"])
     log[f"{code}|{basis}"] = {
-        "code": code, "name": name, "basis": basis, "best": best["name"], "prob": best["prob"],
+        "analog": model.get("analog"), "code": code, "name": name, "basis": basis, "best": best["name"], "prob": best["prob"],
         "path": [float(x) for x in best["path"]], "band": max(float(ret.std()) * .35, .003)}
 
 
@@ -94,6 +94,12 @@ def panel(log):
             tips.append("預測上漲的比例和實際差距大,模型有方向偏誤,可縮短歷史取樣期間。")
         if not tips:
             tips.append("目前勝過基準,維持設定、繼續累積,暫時不要調參數以免過度擬合。")
+
+    pair = [(v["best"] == r, v["analog"] == r) for v, r in zip(done, real) if v.get("analog")]
+    if pair:
+        new, old = np.mean(pair, axis=0)
+        tips.append(f"加入當前條件後命中 {new:.0%},只用歷史相似日 {old:.0%}(共 {len(pair)} 筆);"
+                    + ("調整有幫助。" if new > old else "調整尚未帶來改善。"))
 
     by = {}
     for v, h in zip(done, hits):

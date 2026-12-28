@@ -59,7 +59,8 @@ def neighbors(f, next_ret, train, today, k):
     mean, std = x.mean(), x.std().replace(0, 1)
     dist = ((((x - mean) / std - (f.loc[today] - mean) / std) ** 2) * w).sum(axis=1) ** .5
     near = dist.nsmallest(k)
-    return near.index, 1 / (near + .2), w / w.sum()
+    age = pd.Series((today - near.index).days, index=near.index)
+    return near.index, 1 / (near + .2) * 0.5 ** (age / 365), w / w.sum()  # 越近期權重越高
 
 
 def predict(code, move_pct):

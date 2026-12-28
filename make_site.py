@@ -5,6 +5,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 
+import current
 import forecast
 import stock_pro as sp
 import tracker
@@ -48,6 +49,7 @@ def outlook(r):
         m = forecast.predict(r["code"], r["atr_pct"] * CAPTURE)
     except Exception as err:
         return f"<p class='sub'>無法推估逐時走勢: {html.escape(str(err))}</p>"
+    total, rows_now, news_heads = current.adjust(r, m)
     tracker.record(LOG, r["code"], r["name"], r["date"], m)
     p = r["price"]
     every = [p * (1 + x) for sc in m["scenes"] for x in sc["path"]] + [p]
@@ -66,7 +68,11 @@ def outlook(r):
     rows = "".join(f"<tr><td>{t}</td>" + "".join(f"<td>{p * (1 + sc['path'][i]):.2f}</td>" for sc in m["scenes"])
                    + "</tr>" for i, t in enumerate(forecast.TIMES))
     edge = "略優於亂猜多數方向" if m["acc"] > m["base"] + .03 else "沒有明顯優勢,僅供參考"
-    return (f"<p><b>下一交易日:最可能「{best['name']}」({best['prob']:.0%})</b></p>"
+    mark = lambda v: "—" if v is None else "<span class='up'>偏多</span>" if v > .15 else "<span class='down'>偏空</span>" if v < -.15 else "中性"
+    proof = "".join(f"<tr><td>{a}</td><td class='sub'>{html.escape(b)}</td><td>{mark(v)}</td></tr>" for a, b, v in rows_now)
+    links = "".join(f"<li><a href='{html.escape(e.link)}'>{html.escape(e.title)}</a></li>" for e in news_heads)
+    now_html = f"<p><b>當前條件 {total:+.2f}</b></p><table>{proof}</table><ul class='sub'>{links}</ul>"
+    return now_html + (f"<p><b>下一交易日:最可能「{best['name']}」({best['prob']:.0%})</b></p>"
             f"<svg viewBox='0 0 630 204'>{svg}<text x='20' y='12' fill='var(--sub)' font-size='11'>{hi:.2f}</text>"
             f"<text x='20' y='184' fill='var(--sub)' font-size='11'>{lo:.2f}</text></svg>"
             f"<table><tr><th>時間</th>{heads}</tr>{rows}</table>"
@@ -132,7 +138,7 @@ def main():
         for r in fixed + picks)
     body = [f"<h1>短線趨勢</h1><div class='sub'>更新 {now:%m/%d %H:%M}</div>",
             f"<div class='card'><table>{overview}</table></div>",
-            "<div class='sub'>逐時走勢是歷史相似日的中位數,百分比是各情境出現比例。</div>",
+            "<div class='sub'>逐時走勢取自歷史相似日;機率已依當前法人、籌碼、新聞與指標調整。</div>",
             "<h2>固定追蹤</h2>", *map(card, fixed),
             "<h2>掃描候選</h2>", *(map(card, picks) if picks else ["<p>今天沒有達標的股票</p>"])]
     news = fixed[0]["notes"].get("新聞")
