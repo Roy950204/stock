@@ -1,0 +1,31 @@
+name: update-site
+on:
+  schedule:
+    - cron: "30 23 * * 0-4"   # 台灣時間週一至週五 07:30
+    - cron: "30 8 * * 1-5"    # 台灣時間週一至週五 16:30
+  workflow_dispatch:
+  push:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Taipei
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install yfinance pandas requests feedparser
+      - run: python make_site.py
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
