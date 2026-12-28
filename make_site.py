@@ -7,7 +7,9 @@ from datetime import datetime, timedelta, timezone
 
 import forecast
 import stock_pro as sp
+import tracker
 
+LOG = {}
 GOAL, CAPTURE = 2000, 0.5  # 目標獲利(元);假設一天吃到 0.5 倍 ATR
 CSS = """:root{color-scheme:light dark;--bg:#f6f6f4;--card:#fff;--ink:#1c1c1c;--sub:#777;--line:#e5e5e2;--up:#d0342c;--down:#178a50}
 @media(prefers-color-scheme:dark){:root{--bg:#111;--card:#1a1a1a;--ink:#eee;--sub:#999;--line:#2e2e2e;--up:#ff6b61;--down:#43c583}}
@@ -19,6 +21,9 @@ h1{font-size:22px;margin:0}h2{font-size:14px;color:var(--sub);margin:28px 0 8px}
 .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
 .grid div{border-top:2px solid var(--line);padding-top:4px}.grid b{display:block;font-size:17px}
 table{width:100%;border-collapse:collapse}td{padding:8px 4px;border-bottom:1px solid var(--line)}
+.tabs>input{display:none}.tabs>label{display:inline-block;padding:6px 16px;margin:12px 6px 0 0;border:1px solid var(--line);border-radius:20px;cursor:pointer}
+#t1:checked+label,#t2:checked+label{background:var(--ink);color:var(--bg)}.panel{display:none}
+#t1:checked~#p1,#t2:checked~#p2{display:block}
 a{color:inherit}svg{width:100%;height:auto}details{margin-top:8px}summary{cursor:pointer;color:var(--sub)}"""
 
 
@@ -43,6 +48,7 @@ def outlook(r):
         m = forecast.predict(r["code"], r["atr_pct"] * CAPTURE)
     except Exception as err:
         return f"<p class='sub'>無法推估逐時走勢: {html.escape(str(err))}</p>"
+    tracker.record(LOG, r["code"], r["name"], r["date"], m)
     p = r["price"]
     every = [p * (1 + x) for sc in m["scenes"] for x in sc["path"]] + [p]
     lo, hi = min(every), max(every)
@@ -113,6 +119,8 @@ def safe(code):
 
 
 def main():
+    LOG.update(tracker.load())
+    tracker.settle(LOG)
     fixed = [r for r in map(safe, sp.DEFAULT) if r]
     if not fixed:
         sys.exit("全部分析失敗,保留上一版網頁")
@@ -135,7 +143,12 @@ def main():
     if failed:
         body.append(f"<p class='sub'>抓取失敗的新聞來源: {'、'.join(failed)}</p>")
     body.append("<p class='sub'>僅供研究,不構成投資建議。</p>")
+    head, rest = body[0], "".join(body[1:])
+    body = [head, "<div class='tabs'><input type='radio' name='t' id='t1' checked><label for='t1'>今日分析</label>"
+            "<input type='radio' name='t' id='t2'><label for='t2'>準度檢討</label>",
+            f"<div class='panel' id='p1'>{rest}</div><div class='panel' id='p2'>{tracker.panel(LOG)}</div></div>"]
     os.makedirs("site", exist_ok=True)
+    tracker.save(LOG)
     with open("site/index.html", "w", encoding="utf-8") as fh:
         fh.write("<!doctype html><html lang='zh-Hant'><meta charset='utf-8'>"
                  "<meta name='viewport' content='width=device-width,initial-scale=1'>"
