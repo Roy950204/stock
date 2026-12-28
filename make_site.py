@@ -5,6 +5,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 
+import forecast
 import stock_pro as sp
 
 GOAL, CAPTURE = 2000, 0.5  # 目標獲利(元);假設一天吃到 0.5 倍 ATR
@@ -25,36 +26,48 @@ def tone(r):
     return {"偏多": "up", "偏空": "down"}.get(r["verdict"], "flat")
 
 
-def scenarios(r, days=5):
-    """依分數與 ATR 推估三條路徑(統計區間,不是預測)。"""
-    p, a = r["price"], r["atr_pct"]
-    paths = {"樂觀": [], "基準": [], "悲觀": []}
-    for t in range(days + 1):
-        base = p * (1 + r["score"] * 0.3 * a * t)
-        band = p * a * math.sqrt(t) * 0.8
-        for name, value in (("樂觀", base + band), ("基準", base), ("悲觀", base - band)):
-            paths[name].append(value)
-    return paths
-
-
-def chart(close, paths):
-    hist = list(close.tail(60))
-    values = hist + [v for path in paths.values() for v in path]
-    lo, hi = min(values), max(values)
-    n = len(hist) + 4
-
-    def line(data, start, color, dash=""):
-        pts = " ".join(f"{(start + i) / n * 620 + 5:.1f},{180 - (v - lo) / (hi - lo or 1) * 160:.1f}"
-                       for i, v in enumerate(data))
-        return f"<polyline points='{pts}' fill='none' stroke='{color}' stroke-width='2' stroke-dasharray='{dash}'/>"
-
-    svg = line(hist, 0, "var(--ink)")
-    for name, color in (("樂觀", "var(--up)"), ("基準", "var(--sub)"), ("悲觀", "var(--down)")):
-        svg += line(paths[name], len(hist) - 1, color, "5 4")
+def chart(close):
+    v = list(close.tail(60))
+    lo, hi = min(v), max(v)
+    pts = " ".join(f"{i / (len(v) - 1) * 620 + 5:.1f},{110 - (x - lo) / (hi - lo or 1) * 90:.1f}"
+                   for i, x in enumerate(v))
     label = "fill='var(--sub)' font-size='11'"
-    return (f"<svg viewBox='0 0 630 200'>{svg}<text x='5' y='12' {label}>{hi:.2f}</text>"
-            f"<text x='5' y='197' {label}>{lo:.2f}</text>"
-            f"<text x='625' y='197' text-anchor='end' {label}>近60日 ｜ 未來5日</text></svg>")
+    return (f"<div class='sub'>近60日收盤</div><svg viewBox='0 0 630 130'>"
+            f"<polyline points='{pts}' fill='none' stroke='var(--ink)' stroke-width='2'/>"
+            f"<text x='5' y='12' {label}>{hi:.2f}</text><text x='5' y='127' {label}>{lo:.2f}</text></svg>")
+
+
+def outlook(r):
+    """下一交易日逐時三情境。"""
+    try:
+        m = forecast.predict(r["code"], r["atr_pct"] * CAPTURE)
+    except Exception as err:
+        return f"<p class='sub'>無法推估逐時走勢: {html.escape(str(err))}</p>"
+    p = r["price"]
+    every = [p * (1 + x) for sc in m["scenes"] for x in sc["path"]] + [p]
+    lo, hi = min(every), max(every)
+    y = lambda x: 180 - (x - lo) / (hi - lo or 1) * 160
+    color = {"上漲": "var(--up)", "盤整": "var(--sub)", "下跌": "var(--down)"}
+    best = max(m["scenes"], key=lambda sc: sc["prob"])
+    svg = f"<line x1='20' x2='610' y1='{y(p):.1f}' y2='{y(p):.1f}' stroke='var(--line)'/>"
+    for sc in m["scenes"]:
+        pts = " ".join(f"{20 + i * 118},{y(p * (1 + x)):.1f}" for i, x in enumerate(sc["path"]))
+        svg += (f"<polyline points='{pts}' fill='none' stroke='{color[sc['name']]}' "
+                f"stroke-width='{4 if sc is best else 1.5}'/>")
+    svg += "".join(f"<text x='{20 + i * 118}' y='198' text-anchor='middle' fill='var(--sub)' "
+                   f"font-size='11'>{t}</text>" for i, t in enumerate(forecast.TIMES))
+    heads = "".join(f"<th>{sc['name']} {sc['prob']:.0%}</th>" for sc in m["scenes"])
+    rows = "".join(f"<tr><td>{t}</td>" + "".join(f"<td>{p * (1 + sc['path'][i]):.2f}</td>" for sc in m["scenes"])
+                   + "</tr>" for i, t in enumerate(forecast.TIMES))
+    edge = "略優於亂猜多數方向" if m["acc"] > m["base"] + .03 else "沒有明顯優勢,僅供參考"
+    return (f"<p><b>下一交易日:最可能「{best['name']}」({best['prob']:.0%})</b></p>"
+            f"<svg viewBox='0 0 630 204'>{svg}<text x='20' y='12' fill='var(--sub)' font-size='11'>{hi:.2f}</text>"
+            f"<text x='20' y='184' fill='var(--sub)' font-size='11'>{lo:.2f}</text></svg>"
+            f"<table><tr><th>時間</th>{heads}</tr>{rows}</table>"
+            f"<p>開盤進場,歷史相似日達到當沖目標的比例:<span class='up'>做多 {m['long']:.0%}</span>、"
+            f"<span class='down'>做空 {m['short']:.0%}</span></p>"
+            f"<p class='sub'>取最像的 {m['k']} 天;權重最高:{m['top']}。近 {m['tests']} 日方向命中 "
+            f"{m['acc']:.0%}(全猜同一方向 {m['base']:.0%}),{edge}。</p>")
 
 
 def day_trade(r):
@@ -74,19 +87,17 @@ def day_trade(r):
 
 def card(r):
     close = sp.load_price(r["code"]).Close
-    paths = scenarios(r)
     change = close.iloc[-1] / close.iloc[-2] - 1
     bt = r["backtest"]
     test = f"{bt['勝率']:.0%} / {bt['平均報酬']:+.2%}" if "勝率" in bt else "樣本不足"
     warn = "" if bt.get("平均報酬", 0) > 0 else "<p class='sub'>⚠ 回測沒有獲利優勢,不建議只憑訊號進場。</p>"
-    ends = "".join(f"<div><span class='sub'>5日{k}</span><b>{v[-1]:.2f}</b></div>" for k, v in paths.items())
     factors = "　".join(f"{k} {v:+.1f}" for k, v in r["factors"].items())
     return (f"<div class='card' id='s{r['code']}'><div class='row'><b>{html.escape(r['name'])} "
             f"<span class='sub'>{r['code']}｜{r['date']}</span></b>"
             f"<b class='{tone(r)}'>{r['verdict']} {r['score']:+.2f}</b></div>"
             f"<div><span class='big'>{r['price']:.2f}</span> "
             f"<span class='{'up' if change > 0 else 'down'}'>{change:+.2%}</span></div>"
-            f"{chart(close, paths)}<div class='grid'>{ends}"
+            f"{outlook(r)}{chart(close)}<div class='grid'>"
             f"<div><span class='sub'>支撐</span><b>{r['low20']:.2f}</b></div>"
             f"<div><span class='sub'>壓力</span><b>{r['high20']:.2f}</b></div>"
             f"<div><span class='sub'>回測勝率/均報酬</span><b>{test}</b></div></div>"
@@ -113,7 +124,7 @@ def main():
         for r in fixed + picks)
     body = [f"<h1>短線趨勢</h1><div class='sub'>更新 {now:%m/%d %H:%M}</div>",
             f"<div class='card'><table>{overview}</table></div>",
-            "<div class='sub'>虛線是依分數與波動推估的三種情境,不是價格預測。</div>",
+            "<div class='sub'>逐時走勢是歷史相似日的中位數,百分比是各情境出現比例。</div>",
             "<h2>固定追蹤</h2>", *map(card, fixed),
             "<h2>掃描候選</h2>", *(map(card, picks) if picks else ["<p>今天沒有達標的股票</p>"])]
     news = fixed[0]["notes"].get("新聞")
