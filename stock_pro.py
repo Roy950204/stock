@@ -29,6 +29,7 @@ NAMES = {"0050": "元大台灣50", "2327": "國巨", "009816": "凱基台灣TOP5
 WATCHLIST = [c for c in NAMES if c not in ("0050", "009816")]
 WEIGHTS = {"趨勢": .25, "動能": .15, "量能": .10, "相對強弱": .10, "法人": .20, "國際": .12, "新聞": .08}
 UA = {"User-Agent": "Mozilla/5.0"}
+FAILED = []  # 抓取失敗的新聞來源
 
 GN = "https://news.google.com/rss/search?hl=en-US&gl=US&ceid=US:en&q="
 FEEDS = {
@@ -158,10 +159,16 @@ def global_markets():
 def news():
     items, seen = [], set()
     for source, url in FEEDS.items():
-        try:
-            r = requests.get(url, timeout=15, headers=UA)
-            r.raise_for_status()
-        except requests.RequestException:
+        for attempt in range(3):  # 失敗自動重試
+            try:
+                r = requests.get(url, timeout=15, headers=UA)
+                r.raise_for_status()
+                break
+            except requests.RequestException:
+                time.sleep(3)
+        else:
+            FAILED.append(source)
+            print(f"[新聞] {source} 抓取失敗,本次略過")
             continue
         for e in feedparser.parse(r.content).entries:
             title, pub = e.get("title", ""), e.get("published_parsed")
@@ -256,6 +263,9 @@ def article(r):
     if r["verdict"] == "中性觀望":
         plan = (f"操作上建議先觀望,帶量突破 {r['high20']:.2f} 再考慮偏多,"
                 f"跌破 {r['low20']:.2f} 則轉為偏空看待。")
+    elif bt.get("平均報酬", 0) <= 0:
+        plan = (f"雖然分數{r['verdict']},但回測未顯示扣成本後有獲利優勢(或樣本不足),不建議只憑此訊號進場;"
+                f"可觀察壓力 {r['high20']:.2f} 與支撐 {r['low20']:.2f} 是否被突破。")
     else:
         plan = (f"若依訊號{r['side']},可用 {r['stop']:.2f} 作為停損參考、{r['target']:.2f} 作為目標參考,"
                 "並將單筆虧損控制在總資金的百分之一以內。")
