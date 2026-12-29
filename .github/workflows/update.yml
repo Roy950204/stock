@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - run: pip install yfinance pandas requests feedparser
+      - run: pip install yfinance pandas requests feedparser scikit-learn
       - run: python make_site.py
       - uses: actions/upload-pages-artifact@v4
         with:
