@@ -8,8 +8,12 @@ from datetime import datetime, timedelta, timezone
 import current
 import forecast
 import market
+import ml
+import newsdesk
 import stock_pro as sp
 import tracker
+
+sp.news = newsdesk.news  # 改用全球新聞台
 
 LOG = {}
 GOAL, CAPTURE = 2000, 0.5  # 目標獲利(元);假設一天吃到 0.5 倍 ATR
@@ -51,6 +55,8 @@ def outlook(r):
     except Exception as err:
         return f"<p class='sub'>無法推估逐時走勢: {html.escape(str(err))}</p>"
     total, rows_now, news_heads = current.adjust(r, m, LOG)
+    ml_result, ml_html = ml.card(r["code"])
+    m["ml"] = ml_result and ml_result["action"]
     tracker.record(LOG, r["code"], r["name"], r["date"], m)
     p = r["price"]
     every = [p * (1 + x) for sc in m["scenes"] for x in sc["path"]] + [p]
@@ -73,7 +79,7 @@ def outlook(r):
     proof = "".join(f"<tr><td>{a}</td><td class='sub'>{html.escape(b)}</td><td>{mark(v)}</td></tr>" for a, b, v in rows_now)
     links = "".join(f"<li><a href='{html.escape(e.link)}'>{html.escape(e.title)}</a></li>" for e in news_heads)
     now_html = f"<p><b>當前條件 {total:+.2f}</b></p><table>{proof}</table><ul class='sub'>{links}</ul>"
-    return now_html + (f"<p><b>下一交易日:最可能「{best['name']}」({best['prob']:.0%})</b></p>"
+    return ml_html + now_html + (f"<p><b>下一交易日:最可能「{best['name']}」({best['prob']:.0%})</b></p>"
             f"<svg viewBox='0 0 630 204'>{svg}<text x='20' y='12' fill='var(--sub)' font-size='11'>{hi:.2f}</text>"
             f"<text x='20' y='184' fill='var(--sub)' font-size='11'>{lo:.2f}</text></svg>"
             f"<table><tr><th>時間</th>{heads}</tr>{rows}</table>"
@@ -142,10 +148,7 @@ def main():
             "<div class='sub'>逐時走勢取自歷史相似日;機率已依當前法人、籌碼、新聞與指標調整。</div>",
             market.panel(), "<h2>固定追蹤</h2>", *map(card, fixed),
             "<h2>掃描候選</h2>", *(map(card, picks) if picks else ["<p>今天沒有達標的股票</p>"])]
-    news = fixed[0]["notes"].get("新聞")
-    if isinstance(news, list):
-        items = "".join(f"<li><a href='{html.escape(x['link'])}'>{html.escape(x['title'])}</a></li>" for x in news)
-        body.append(f"<div class='card'><details><summary>重點外電</summary><ul>{items}</ul></details></div>")
+    body.append(newsdesk.panel())
     failed = getattr(sp, "FAILED", None)
     if failed:
         body.append(f"<p class='sub'>抓取失敗的新聞來源: {'、'.join(failed)}</p>")
@@ -153,7 +156,7 @@ def main():
     head, rest = body[0], "".join(body[1:])
     body = [head, "<div class='tabs'><input type='radio' name='t' id='t1' checked><label for='t1'>今日分析</label>"
             "<input type='radio' name='t' id='t2'><label for='t2'>準度檢討</label>",
-            f"<div class='panel' id='p1'>{rest}</div><div class='panel' id='p2'>{tracker.panel(LOG)}{tracker.weights_table(LOG)}</div></div>"]
+            f"<div class='panel' id='p1'>{rest}</div><div class='panel' id='p2'>{ml.report()}{tracker.panel(LOG)}{tracker.weights_table(LOG)}</div></div>"]
     os.makedirs("site", exist_ok=True)
     tracker.save(LOG)
     with open("site/index.html", "w", encoding="utf-8") as fh:

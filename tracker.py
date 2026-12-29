@@ -38,7 +38,7 @@ def record(log, code, name, basis, model):
     ret = pd.Series([v[0][-1] for v in forecast.hourly(code).values()])
     best = max(model["scenes"], key=lambda s: s["prob"])
     log[f"{code}|{basis}"] = {
-        "analog": model.get("analog"), "factors": model.get("factors"),
+        "analog": model.get("analog"), "ml": model.get("ml"), "factors": model.get("factors"),
         "analog_probs": model.get("analog_probs"), "code": code, "name": name, "basis": basis, "best": best["name"], "prob": best["prob"],
         "path": [float(x) for x in best["path"]], "band": max(float(ret.std()) * .35, .003)}
 
@@ -102,6 +102,11 @@ def panel(log):
         new, old = np.mean(pair, axis=0)
         tips.append(f"加入當前條件後命中 {new:.0%},只用歷史相似日 {old:.0%}(共 {len(pair)} 筆);"
                     + ("調整有幫助。" if new > old else "調整尚未帶來改善。"))
+
+    trades = [(1 if v["ml"] == "做多" else -1) * ((1 + v["actual"][-1]) / (1 + v["actual"][0]) - 1)
+              - (.00385 if v["code"].startswith("00") else .00435) for v in done if v.get("ml") in ("做多", "做空")]
+    if trades:
+        tips.append(f"機器學習實際訊號 {len(trades)} 筆,扣成本後平均 {np.mean(trades):+.2%}。")
 
     by = {}
     for v, h in zip(done, hits):
