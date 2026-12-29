@@ -131,6 +131,33 @@ def safe(code):
         print(f"{code} 失敗: {err}")
 
 
+LIVE_URL = "https://script.google.com/macros/s/AKfycbyCtpnBzyio1MRlxrVn4B4xv_5QcAG1aQkeDxstKg3-XfaZYcZ7HdXU8BB0PKZ0BQsp/exec"  # 貼上 Google Apps Script 的網址(結尾是 /exec)
+
+LIVE_JS = """<script>
+const URL_ = "__URL__";
+const cards = [...document.querySelectorAll('.card[id^=s]')];
+const boxes = cards.map(c => { const d = document.createElement('p'); d.textContent = '即時報價讀取中…';
+  c.children[1].after(d); return d; });
+async function live() {
+  try {
+    const j = await (await fetch(URL_ + '?codes=' + cards.map(c => c.id.slice(1)).join(','))).json();
+    cards.forEach((c, i) => {
+      const q = j.msgArray.find(x => x.c === c.id.slice(1));
+      if (!q) { boxes[i].textContent = '查無即時報價'; return; }
+      const last = parseFloat(q.z), bid = parseFloat(q.b), ask = parseFloat(q.a), prev = parseFloat(q.y);
+      const p = last || bid || ask;
+      if (!p) { boxes[i].textContent = '目前沒有成交價'; return; }
+      const chg = (p / prev - 1) * 100;
+      boxes[i].innerHTML = '即時 <b class="big ' + (chg > 0 ? 'up' : chg < 0 ? 'down' : 'flat') + '">' + p.toFixed(2)
+        + '</b> ' + chg.toFixed(2) + '% <span class="sub">' + q.d + ' ' + q.t + (last ? '' : '(最佳買賣價)') + '</span>';
+    });
+  } catch (e) { boxes.forEach(b => b.textContent = '即時報價暫時取不到'); }
+}
+live();
+setInterval(() => { if (!document.hidden) live(); }, 30000);
+</script>"""
+
+
 def main():
     LOG.update(tracker.load())
     tracker.settle(LOG)
@@ -159,6 +186,8 @@ def main():
             f"<div class='panel' id='p1'>{rest}</div><div class='panel' id='p2'>{ml.report()}{tracker.panel(LOG)}{tracker.weights_table(LOG)}</div></div>"]
     os.makedirs("site", exist_ok=True)
     tracker.save(LOG)
+    if LIVE_URL:
+        body.append(LIVE_JS.replace("__URL__", LIVE_URL))
     with open("site/index.html", "w", encoding="utf-8") as fh:
         fh.write("<!doctype html><html lang='zh-Hant'><meta charset='utf-8'>"
                  "<meta name='viewport' content='width=device-width,initial-scale=1'>"
