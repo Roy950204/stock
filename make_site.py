@@ -12,6 +12,7 @@ import ml
 import newsdesk
 import stock_pro as sp
 import tracker
+import vol
 
 sp.news = newsdesk.news  # 改用全球新聞台
 
@@ -134,7 +135,7 @@ def card(r):
             f"<div><span class='sub'>支撐</span><b>{r['low20']:.2f}</b></div>"
             f"<div><span class='sub'>壓力</span><b>{r['high20']:.2f}</b></div>"
             f"<div><span class='sub'>回測勝率/均報酬</span><b>{test}</b></div></div>"
-            f"{warn}{day_trade(r) if r.get("go") else wait_box(r)}<details><summary>完整分析</summary><p class='sub'>{factors}</p>"
+            f"{warn}{vol.line(r["code"])}{day_trade(r) if r.get("go") else wait_box(r)}<details><summary>完整分析</summary><p class='sub'>{factors}</p>"
             f"<p>{html.escape(sp.article(r))}</p></details></div>")
 
 
@@ -209,7 +210,7 @@ def main():
     head, rest = body[0], "".join(body[1:])
     body = [head, "<div class='tabs'><input type='radio' name='t' id='t1' checked><label for='t1'>今日分析</label>"
             "<input type='radio' name='t' id='t2'><label for='t2'>準度檢討</label>",
-            f"<div class='panel' id='p1'>{rest}</div><div class='panel' id='p2'>{ml.report()}{tracker.panel(LOG)}{tracker.weights_table(LOG)}</div></div>"]
+            f"<div class='panel' id='p1'>{rest}</div><div class='panel' id='p2'>{vol.report()}{ml.report()}{tracker.panel(LOG)}{tracker.weights_table(LOG)}</div></div>"]
     os.makedirs("site", exist_ok=True)
     tracker.save(LOG)
     if LIVE_URL:
