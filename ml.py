@@ -12,6 +12,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+import gdelt
 import stock_pro as sp
 
 NAMES = ["下跌", "盤整", "上漲"]
@@ -76,9 +77,41 @@ def model():
                                               min_samples_leaf=100, l2_regularization=1.0, random_state=1)),
         ("rf", RandomForestClassifier(n_estimators=200, max_depth=6, min_samples_leaf=80,
                                       n_jobs=-1, random_state=1)),
-        ("lr", make_pipeline(StandardScaler(), LogisticRegression(C=.1, max_iter=2000))),
+        ("lr", LogisticRegression(C=.1, max_iter=2000)),
     ], voting="soft")
-    return make_pipeline(SimpleImputer(strategy="median", keep_empty_features=True), vote)
+    return make_pipeline(SimpleImputer(strategy="median", keep_empty_features=True), StandardScaler(), vote)
+
+
+REPLAY, HOLDOUT, STEP = 300, 100, 20  # 重演天數、最後驗收天數、每幾天重新學習
+HALF_LIVES = [None, 365]                 # 舊資料權重減半的天數(None=一視同仁)
+THRESHOLDS = [.40, .42, .45]             # 進場機率門檻
+
+
+def fit(data, cols, half_life):
+    age = (data.index.max() - data.index).days.to_numpy()
+    w = np.ones(len(data)) if half_life is None else 0.5 ** (age / half_life)
+    return model().fit(data[cols], data["_y"], votingclassifier__sample_weight=w)
+
+
+def replay(known, cols, half_life):
+    """逐段往前走:只用當時看得到的資料學習,預測之後幾天,再公布答案。"""
+    days = known.index.unique()
+    out = []
+    for i in range(max(100, len(days) - REPLAY), len(days), STEP):
+        past = known[known.index < days[i]]
+        test = known[known.index.isin(days[i:i + STEP])]
+        p = fit(past, cols, half_life).predict_proba(test[cols])
+        out.append(pd.DataFrame({
+            "y": test["_y"], "oc": test["_oc"], "code": test["_code"], "pred": p.argmax(axis=1),
+            "down": p[:, 0], "up": p[:, 2], "base": past["_y"].mode()[0]}))
+    return pd.concat(out)
+
+
+def trades(res, thr):
+    long = (res.up > thr) & (res.up > res.down + .08)
+    short = (res.down > thr) & (res.down > res.up + .08)
+    fees = res.code.map(cost)
+    return pd.concat([res.oc[long] - fees[long], -res.oc[short] - fees[short]])
 
 
 @lru_cache(maxsize=None)
@@ -96,32 +129,47 @@ def train():
         r.index = pd.to_datetime(r.index.date)
         if r.index[-1] >= last:  # 美股還沒收盤就不用,避免時間錯位
             data["美股_" + key] = r.reindex(data.index, method="ffill").values
+    past_news = gdelt.features()
+    if len(past_news):
+        aligned = past_news.reindex(data.index.unique().sort_values(), method="ffill", limit=3)
+        for col in aligned:
+            data[col] = aligned[col].reindex(data.index).values
     cols = [c for c in data.columns if not c.startswith("_")]
+    plain = [c for c in cols if not c.startswith("新聞_")]
+    choices = [plain] if len(plain) == len(cols) else [plain, cols]
     latest = {c: g.iloc[[-1]] for c, g in data.groupby("_code")}
     known = data[data["_oc"].notna()].sort_index()
     days = known.index.unique()
 
-    # 向前滾動回測:用過去訓練,預測下一段
-    results = []
-    edges = np.linspace(len(days) * .5, len(days), 5).astype(int)
-    for start, end in zip(edges, edges[1:]):
-        past = known[known.index < days[start]]
-        test = known[(known.index >= days[start]) & (known.index <= days[end - 1])]
-        p = model().fit(past[cols], past["_y"]).predict_proba(test[cols])
-        results.append(pd.DataFrame({
-            "y": test["_y"], "oc": test["_oc"], "code": test["_code"], "pred": p.argmax(axis=1),
-            "down": p[:, 0], "up": p[:, 2], "base": past["_y"].mode()[0]}))
-    res = pd.concat(results)
-    fees = res.code.map(cost)
-    # 只有方向機率明顯領先才進場
-    long, short = (res.up > .42) & (res.up > res.down + .08), (res.down > .42) & (res.down > res.up + .08)
-    pnl = pd.concat([res.oc[long] - fees[long], -res.oc[short] - fees[short]])
+    # 在前段挑設定,最後 HOLDOUT 天只用來驗收(避免背答案)
+    split = days[-HOLDOUT] if len(days) > HOLDOUT * 2 else days[int(len(days) * .75)]
+    tried = []
+    by_news = {}  # 有/無新聞在驗收期的表現(只供比較)
+    for use in choices:
+        for half_life in HALF_LIVES:
+            res = replay(known, use, half_life)
+            late = res[res.index >= split]
+            by_news.setdefault(len(use) > len(plain), float((late.pred == late.y).mean()))
+            for thr in THRESHOLDS:
+                pnl = trades(res[res.index < split], thr)
+                tried.append((pnl.mean() if len(pnl) >= 50 else -1, half_life, thr, res, use))
+    _, half_life, thr, res, cols = max(tried, key=lambda t: t[0])
+    news_note = ("本次取不到歷史新聞。" if True not in by_news else
+                 f"驗收期命中率:加歷史新聞 {by_news[True]:.1%}、不加 {by_news[False]:.1%};"
+                 + ("本版採用新聞。" if len(cols) > len(plain) else "本版未採用新聞。"))
+    test = res[res.index >= split]
+    pnl = trades(test, thr)
+    daily = []
+    for day, g in list(test.groupby(level=0))[-10:]:
+        t = trades(g, thr)
+        daily.append((f"{day:%m/%d}", float((g.pred == g.y).mean()), len(t), float(t.mean()) if len(t) else 0))
     stats = {
-        "acc": float((res.pred == res.y).mean()), "base": float((res.base == res.y).mean()),
-        "n": len(res), "trades": len(pnl), "win": float((pnl > 0).mean()) if len(pnl) else 0,
-        "avg": float(pnl.mean()) if len(pnl) else 0, "from": f"{res.index.min():%Y/%m}",
+        "acc": float((test.pred == test.y).mean()), "base": float((test.base == test.y).mean()),
+        "n": len(test), "trades": len(pnl), "win": float((pnl > 0).mean()) if len(pnl) else 0,
+        "avg": float(pnl.mean()) if len(pnl) else 0, "from": f"{test.index.min():%Y/%m}",
+        "half": "全部資料同權重" if half_life is None else f"{half_life} 天減半", "thr": thr, "daily": daily, "news": news_note,
     }
-    final = model().fit(known[cols], known["_y"])
+    final = fit(known, cols, half_life)
     forest = final[-1].named_estimators_["rf"]
     stats["top"] = sorted(zip(cols, forest.feature_importances_), key=lambda x: -x[1])[:8]
     return final, cols, latest, stats
@@ -129,10 +177,11 @@ def train():
 
 def predict(code):
     final, cols, latest, stats = train()
+    thr = stats["thr"]
     p = final.predict_proba(latest[code][cols])[0]
     probs = {n: float(v) for n, v in zip(NAMES, p)}
     down, _, up = p
-    action = "做多" if up > .42 and up > down + .08 else "做空" if down > .42 and down > up + .08 else "不進場"
+    action = "做多" if up > thr and up > down + .08 else "做空" if down > thr and down > up + .08 else "不進場"
     if stats["avg"] <= 0:
         action = "不進場"
     return {"probs": probs, "action": action}
@@ -154,7 +203,11 @@ def report():
         return f"<div class='card'><p>機器學習模型無法使用: {err}</p></div>"
     verdict = "扣成本後平均為正,仍需用實際紀錄確認" if s["avg"] > 0 else "扣成本後不賺錢,所以一律顯示「不進場」"
     top = "".join(f"<tr><td>{k}</td><td>{v:.0%}</td></tr>" for k, v in s["top"])
-    return (f"<div class='card'><b>機器學習回測({s['from']} 起)</b><div class='grid'>"
+    days = "".join(f"<tr><td>{d}</td><td>{a:.0%}</td><td>{n}</td><td>{m:+.2%}</td></tr>" for d, a, n, m in s["daily"])
+    replayed = (f"<div class='card'><b>逐日重演(最近 10 天)</b><table><tr><th>日期</th><th>命中</th><th>進場</th>"
+                f"<th>平均損益</th></tr>{days}</table><p class='sub'>自動選出的設定:{s['half']}、門檻 {s['thr']:.0%}。"
+                f"下方成績是沒參與挑設定的驗收期。{s['news']}</p></div>")
+    return replayed + (f"<div class='card'><b>機器學習回測({s['from']} 起)</b><div class='grid'>"
             f"<div><span class='sub'>命中率</span><b>{s['acc']:.1%}</b></div>"
             f"<div><span class='sub'>基準</span><b>{s['base']:.1%}</b></div>"
             f"<div><span class='sub'>樣本</span><b>{s['n']:,}</b></div>"

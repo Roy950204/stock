@@ -79,7 +79,15 @@ def outlook(r):
     proof = "".join(f"<tr><td>{a}</td><td class='sub'>{html.escape(b)}</td><td>{mark(v)}</td></tr>" for a, b, v in rows_now)
     links = "".join(f"<li><a href='{html.escape(e.link)}'>{html.escape(e.title)}</a></li>" for e in news_heads)
     now_html = f"<p><b>當前條件 {total:+.2f}</b></p><table>{proof}</table><ul class='sub'>{links}</ul>"
-    return ml_html + now_html + (f"<p><b>下一交易日:最可能「{best['name']}」({best['prob']:.0%})</b></p>"
+    votes = [1 if r["score"] > .25 else -1 if r["score"] < -.25 else 0,
+             {"上漲": 1, "下跌": -1}.get(best["name"], 0),
+             {"做多": 1, "做空": -1}.get(ml_result and ml_result["action"], 0)]
+    r["go"] = abs(sum(votes)) == 3
+    verdict = ("三項一致偏多" if sum(votes) == 3 else "三項一致偏空" if sum(votes) == -3 else "訊號分歧,建議觀望")
+    word = {1: "偏多", 0: "中性/不進場", -1: "偏空"}
+    summary = (f"<p><span class='big'>{verdict}</span><br><span class='sub'>多因子 {word[votes[0]]}｜"
+               f"相似日 {word[votes[1]]}｜機器學習 {word[votes[2]]}</span></p>")
+    return summary + ml_html + now_html + (f"<p><b>下一交易日:最可能「{best['name']}」({best['prob']:.0%})</b></p>"
             f"<svg viewBox='0 0 630 204'>{svg}<text x='20' y='12' fill='var(--sub)' font-size='11'>{hi:.2f}</text>"
             f"<text x='20' y='184' fill='var(--sub)' font-size='11'>{lo:.2f}</text></svg>"
             f"<table><tr><th>時間</th>{heads}</tr>{rows}</table>"
@@ -104,6 +112,10 @@ def day_trade(r):
             f"<span class='sub'>方向做反同樣幅度,約虧 {loss:,.0f} 元。價格以前收盤試算,不保證成交或獲利。</span></p>")
 
 
+def wait_box(r):
+    return f"<details><summary>訊號未一致,不建議當沖(仍要看試算請展開)</summary>{day_trade(r)}</details>"
+
+
 def card(r):
     close = sp.load_price(r["code"]).Close
     change = close.iloc[-1] / close.iloc[-2] - 1
@@ -120,7 +132,7 @@ def card(r):
             f"<div><span class='sub'>支撐</span><b>{r['low20']:.2f}</b></div>"
             f"<div><span class='sub'>壓力</span><b>{r['high20']:.2f}</b></div>"
             f"<div><span class='sub'>回測勝率/均報酬</span><b>{test}</b></div></div>"
-            f"{warn}{day_trade(r)}<details><summary>完整分析</summary><p class='sub'>{factors}</p>"
+            f"{warn}{day_trade(r) if r.get("go") else wait_box(r)}<details><summary>完整分析</summary><p class='sub'>{factors}</p>"
             f"<p>{html.escape(sp.article(r))}</p></details></div>")
 
 
@@ -131,7 +143,7 @@ def safe(code):
         print(f"{code} 失敗: {err}")
 
 
-LIVE_URL = "https://script.google.com/macros/s/AKfycbyCtpnBzyio1MRlxrVn4B4xv_5QcAG1aQkeDxstKg3-XfaZYcZ7HdXU8BB0PKZ0BQsp/exec"  # 貼上 Google Apps Script 的網址(結尾是 /exec)
+LIVE_URL = ""  # 貼上 Google Apps Script 的網址(結尾是 /exec)
 
 LIVE_JS = """<script>
 const URL_ = "__URL__";
