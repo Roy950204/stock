@@ -85,7 +85,8 @@ def outlook(r):
     r["go"] = abs(sum(votes)) == 3
     verdict = ("三項一致偏多" if sum(votes) == 3 else "三項一致偏空" if sum(votes) == -3 else "訊號分歧,建議觀望")
     word = {1: "偏多", 0: "中性/不進場", -1: "偏空"}
-    summary = (f"<p><span class='big'>{verdict}</span><br><span class='sub'>多因子 {word[votes[0]]}｜"
+    when = ml_result["target"] if ml_result else "下一交易日"
+    summary = (f"<p><span class='sub'>適用日期:{when}(下一個交易日),不是盤中即時建議</span><br><span class='big'>{verdict}</span><br><span class='sub'>多因子 {word[votes[0]]}｜"
                f"相似日 {word[votes[1]]}｜機器學習 {word[votes[2]]}</span></p>")
     return summary + ml_html + now_html + (f"<p><b>下一交易日:最可能「{best['name']}」({best['prob']:.0%})</b></p>"
             f"<svg viewBox='0 0 630 204'>{svg}<text x='20' y='12' fill='var(--sub)' font-size='11'>{hi:.2f}</text>"
@@ -113,7 +114,7 @@ def day_trade(r):
 
 
 def wait_box(r):
-    return f"<details><summary>訊號未一致,不建議當沖(仍要看試算請展開)</summary>{day_trade(r)}</details>"
+    return f"<details><summary>下一交易日訊號未一致,不建議當沖(仍要看試算請展開)</summary>{day_trade(r)}</details>"
 
 
 def card(r):
@@ -123,7 +124,8 @@ def card(r):
     test = f"{bt['勝率']:.0%} / {bt['平均報酬']:+.2%}" if "勝率" in bt else "樣本不足"
     warn = "" if bt.get("平均報酬", 0) > 0 else "<p class='sub'>⚠ 回測沒有獲利優勢,不建議只憑訊號進場。</p>"
     factors = "　".join(f"{k} {v:+.1f}" for k, v in r["factors"].items())
-    return (f"<div class='card' id='s{r['code']}'><div class='row'><b>{html.escape(r['name'])} "
+    vol20 = sp.load_price(r["code"]).Volume.tail(20).mean() / 1000
+    return (f"<div class='card' id='s{r['code']}' data-hi='{r['high20']}' data-lo='{r['low20']}' data-vol='{vol20:.0f}'><div class='row'><b>{html.escape(r['name'])} "
             f"<span class='sub'>{r['code']}｜{r['date']}</span></b>"
             f"<b class='{tone(r)}'>{r['verdict']} {r['score']:+.2f}</b></div>"
             f"<div><span class='big'>{r['price']:.2f}</span> "
@@ -143,7 +145,8 @@ def safe(code):
         print(f"{code} 失敗: {err}")
 
 
-LIVE_URL = ""  # 貼上 Google Apps Script 的網址(結尾是 /exec)
+# 即時報價網址放在 live_url.txt,之後更新程式不用重貼
+LIVE_URL = open("live_url.txt", encoding="utf-8").read().strip() if os.path.exists("live_url.txt") else ""
 
 LIVE_JS = """<script>
 const URL_ = "__URL__";
@@ -160,8 +163,19 @@ async function live() {
       const p = last || bid || ask;
       if (!p) { boxes[i].textContent = '目前沒有成交價'; return; }
       const chg = (p / prev - 1) * 100;
+      const o = parseFloat(q.o), hi = parseFloat(q.h), lo = parseFloat(q.l), vol = parseFloat(q.v), e = c.dataset;
+      const notes = [];
+      if (o) {
+        const gap = (o / prev - 1) * 100, run = (p / o - 1) * 100;
+        notes.push('開盤' + (gap > 0.5 ? '跳高' : gap < -0.5 ? '跳低' : '平盤附近') + ' ' + gap.toFixed(2) + '%');
+        notes.push('開盤後' + (run > 0.5 ? '走強' : run < -0.5 ? '走弱' : '震盪') + ' ' + run.toFixed(2) + '%');
+      }
+      if (hi > lo) notes.push('位於今日區間 ' + Math.round((p - lo) / (hi - lo) * 100) + '%');
+      if (p > +e.hi) notes.push('突破 20 日壓力'); if (p < +e.lo) notes.push('跌破 20 日支撐');
+      if (vol && +e.vol) notes.push('成交量已達 20 日均量 ' + Math.round(vol / e.vol * 100) + '%');
+      const today = '<br><b>今日盤中</b> <span class="sub">' + notes.join('｜') + '</span>';
       boxes[i].innerHTML = '即時 <b class="big ' + (chg > 0 ? 'up' : chg < 0 ? 'down' : 'flat') + '">' + p.toFixed(2)
-        + '</b> ' + chg.toFixed(2) + '% <span class="sub">' + q.d + ' ' + q.t + (last ? '' : '(最佳買賣價)') + '</span>';
+        + '</b> ' + chg.toFixed(2) + '% <span class="sub">' + q.d + ' ' + q.t + (last ? '' : '(最佳買賣價)') + '</span>' + today;
     });
   } catch (e) { boxes.forEach(b => b.textContent = '即時報價暫時取不到'); }
 }
